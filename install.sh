@@ -14,6 +14,7 @@ fi
 
 TMP_DIR=""
 BACKUP_DIR=""
+BACKUP_RUN_ID=""
 
 log() {
     printf '[my-linux-config] %s\n' "$*"
@@ -65,30 +66,48 @@ fetch_file() {
 }
 
 ensure_backup_dir() {
+    local timestamp=""
+    local suffix=0
+
     if [[ -z "${BACKUP_DIR}" ]]; then
-        BACKUP_DIR="${HOME}/.my-linux-config-backups/$(date '+%Y%m%d-%H%M%S')"
-        if [[ -e "${BACKUP_DIR}" ]]; then
-            BACKUP_DIR="${BACKUP_DIR}-$$"
-        fi
+        timestamp="$(date '+%Y%m%d-%H%M%S%z')"
+        BACKUP_RUN_ID="${timestamp}-$$"
+        BACKUP_DIR="${HOME}/.my-linux-config-backups/${BACKUP_RUN_ID}"
+        while [[ -e "${BACKUP_DIR}" ]]; do
+            suffix=$((suffix + 1))
+            BACKUP_RUN_ID="${timestamp}-$$-${suffix}"
+            BACKUP_DIR="${HOME}/.my-linux-config-backups/${BACKUP_RUN_ID}"
+        done
         mkdir -p "${BACKUP_DIR}"
     fi
 }
 
 backup_file() {
     local target="$1"
+    local relative_path=""
+    local backup_path=""
 
     ensure_backup_dir
-    cp -a "${target}" "${BACKUP_DIR}/"
-    log "已备份 ${target} 到 ${BACKUP_DIR}/"
+
+    case "${target}" in
+        "${HOME}/"*)
+            relative_path="${target#"${HOME}/"}"
+            ;;
+        *)
+            relative_path="$(basename "${target}")"
+            ;;
+    esac
+
+    backup_path="${BACKUP_DIR}/${relative_path}.${BACKUP_RUN_ID}.bak"
+    mkdir -p "$(dirname "${backup_path}")"
+    cp -a "${target}" "${backup_path}"
+    log "已备份 ${target} 到 ${backup_path}"
 }
 
-install_config() {
-    local repository_path="$1"
+install_staged_config() {
+    local staged="$1"
     local target="$2"
-    local staged="${TMP_DIR}/${repository_path}"
     local target_tmp=""
-
-    fetch_file "${repository_path}" "${staged}"
 
     if [[ -f "${target}" ]] && cmp -s "${staged}" "${target}"; then
         log "无需更新 ${target}"
@@ -96,8 +115,7 @@ install_config() {
     fi
 
     if [[ -L "${target}" ]]; then
-        warn "${target} 是符号链接，为避免破坏链接，未自动替换。"
-        return
+        die "${target} 是符号链接；为避免破坏链接，未自动替换。请先手动检查该项目专用路径。"
     fi
 
     if [[ -d "${target}" ]]; then
@@ -120,6 +138,83 @@ install_config() {
     }
     mv -f "${target_tmp}" "${target}"
     log "已安装 ${target}"
+}
+
+install_config() {
+    local repository_path="$1"
+    local target="$2"
+    local staged="${TMP_DIR}/${repository_path}"
+
+    fetch_file "${repository_path}" "${staged}"
+    install_staged_config "${staged}" "${target}"
+}
+
+install_shell_configs() {
+    local manifest_repository_path='configs/shell/modules.list'
+    local init_repository_path='configs/shell/init.sh'
+    local manifest_staged="${TMP_DIR}/${manifest_repository_path}"
+    local init_staged="${TMP_DIR}/${init_repository_path}"
+    local shell_target_dir="${HOME}/.config/my-linux-config/shell"
+    local module=""
+    local existing_module=""
+    local duplicate=0
+    local module_count=0
+    local -a modules=()
+
+    # Download and validate the complete shell module set before changing any
+    # installed shell file. modules.list is switched last, so a failed update
+    # cannot make init.sh reference a module that was not installed.
+    fetch_file "${manifest_repository_path}" "${manifest_staged}"
+    while IFS= read -r module || [[ -n "${module}" ]]; do
+        case "${module}" in
+            ''|'#'*)
+                continue
+                ;;
+            *[!A-Za-z0-9._-]*)
+                die "configs/shell/modules.list 中存在无效模块名：${module}"
+                ;;
+        esac
+        case "${module}" in
+            *.sh)
+                ;;
+            *)
+                die "shell 模块文件必须以 .sh 结尾：${module}"
+                ;;
+        esac
+
+        duplicate=0
+        if [[ "${module_count}" -gt 0 ]]; then
+            for existing_module in "${modules[@]}"; do
+                if [[ "${existing_module}" == "${module}" ]]; then
+                    duplicate=1
+                    break
+                fi
+            done
+        fi
+        [[ "${duplicate}" -eq 0 ]] ||
+            die "configs/shell/modules.list 中存在重复模块：${module}"
+
+        modules+=("${module}")
+        module_count=$((module_count + 1))
+    done < "${manifest_staged}"
+
+    [[ "${module_count}" -gt 0 ]] ||
+        die 'configs/shell/modules.list 中没有可安装的 shell 模块。'
+
+    fetch_file "${init_repository_path}" "${init_staged}"
+    for module in "${modules[@]}"; do
+        fetch_file \
+            "configs/shell/conf.d/${module}" \
+            "${TMP_DIR}/configs/shell/conf.d/${module}"
+    done
+
+    for module in "${modules[@]}"; do
+        install_staged_config \
+            "${TMP_DIR}/configs/shell/conf.d/${module}" \
+            "${shell_target_dir}/conf.d/${module}"
+    done
+    install_staged_config "${init_staged}" "${shell_target_dir}/init.sh"
+    install_staged_config "${manifest_staged}" "${shell_target_dir}/modules.list"
 }
 
 ensure_managed_config() {
@@ -296,12 +391,13 @@ shell_file_loads() {
 
 ensure_shell_loader() {
     local target="$1"
+    local bash_only="${2:-0}"
+    local loader_name="${3:-Bash/Zsh}"
     local begin_marker='# >>> my-linux-config >>>'
     local end_marker='# <<< my-linux-config <<<'
-    local utf8_condition_line='if [ -r "$HOME/.config/my-linux-config/shell/utf8.sh" ]; then'
-    local utf8_source_line='    . "$HOME/.config/my-linux-config/shell/utf8.sh"'
-    local codex_condition_line='if [ -r "$HOME/.config/my-linux-config/shell/codex.sh" ]; then'
-    local codex_source_line='    . "$HOME/.config/my-linux-config/shell/codex.sh"'
+    local condition_line='if [ -r "$HOME/.config/my-linux-config/shell/init.sh" ]; then'
+    local bash_condition_line='if [ -n "${BASH_VERSION:-}" ] && [ -r "$HOME/.config/my-linux-config/shell/init.sh" ]; then'
+    local source_line='    . "$HOME/.config/my-linux-config/shell/init.sh"'
     local unmanaged_file=""
     local expected_file=""
     local actual_file=""
@@ -309,17 +405,16 @@ ensure_shell_loader() {
     local end_count=0
     local begin_line=0
     local end_line=0
-    local need_utf8=1
-    local need_codex=1
+    local need_loader=1
     local target_tmp=""
 
     if [[ -L "${target}" ]]; then
-        warn "${target} 是符号链接，为避免破坏链接，未自动修改。请手动加载 Bash/Zsh 配置。"
+        warn "${target} 是符号链接，为避免破坏链接，未自动添加 ${loader_name} 加载项。"
         return
     fi
 
     if [[ -d "${target}" ]]; then
-        warn "${target} 是目录，无法自动添加 Bash/Zsh 配置。"
+        warn "${target} 是目录，无法自动添加 ${loader_name} 加载项。"
         return
     fi
 
@@ -359,46 +454,34 @@ ensure_shell_loader() {
 
     if shell_file_loads \
         "${unmanaged_file}" \
-        '.config/my-linux-config/shell/utf8.sh'
+        '.config/my-linux-config/shell/init.sh'
     then
-        need_utf8=0
+        need_loader=0
     fi
 
-    if shell_file_loads \
-        "${unmanaged_file}" \
-        '.config/my-linux-config/shell/codex.sh'
-    then
-        need_codex=0
-    fi
-
-    if [[ "${need_utf8}" -eq 1 || "${need_codex}" -eq 1 ]]; then
+    if [[ "${need_loader}" -eq 1 ]]; then
         printf '%s\n' "${begin_marker}" >> "${expected_file}"
-        if [[ "${need_utf8}" -eq 1 ]]; then
-            printf '%s\n%s\n%s\n' \
-                "${utf8_condition_line}" \
-                "${utf8_source_line}" \
-                'fi' \
-                >> "${expected_file}"
+        if [[ "${bash_only}" -eq 1 ]]; then
+            printf '%s\n' "${bash_condition_line}" >> "${expected_file}"
+        else
+            printf '%s\n' "${condition_line}" >> "${expected_file}"
         fi
-        if [[ "${need_codex}" -eq 1 ]]; then
-            printf '%s\n%s\n%s\n' \
-                "${codex_condition_line}" \
-                "${codex_source_line}" \
-                'fi' \
-                >> "${expected_file}"
-        fi
+        printf '%s\n%s\n' \
+            "${source_line}" \
+            'fi' \
+            >> "${expected_file}"
         printf '%s\n' "${end_marker}" >> "${expected_file}"
     fi
 
     if [[ "${begin_count}" -eq 1 ]] &&
         cmp -s "${expected_file}" "${actual_file}"
     then
-        log "无需更新 ${target} 中的 Bash/Zsh 配置加载项"
+        log "无需更新 ${target} 中的 ${loader_name} 加载项"
         return
     fi
 
     if [[ "${begin_count}" -eq 0 && ! -s "${expected_file}" ]]; then
-        log "${target} 已加载全部 Bash/Zsh 配置，无需修改"
+        log "${target} 已加载 ${loader_name} 配置，无需修改"
         return
     fi
 
@@ -447,15 +530,34 @@ ensure_shell_loader() {
     fi
 
     mv -f "${target_tmp}" "${target}"
-    log "已在 ${target} 中启用 Bash/Zsh 配置"
+    log "已在 ${target} 中启用 ${loader_name} 配置"
+}
+
+ensure_bash_login_loader() {
+    local target=""
+    local bash_only=0
+
+    # Login Bash reads only the first existing file in this order. Do not
+    # create .bash_profile unconditionally, because doing so could stop an
+    # existing .profile from being read.
+    if [[ -e "${HOME}/.bash_profile" || -L "${HOME}/.bash_profile" ]]; then
+        target="${HOME}/.bash_profile"
+    elif [[ -e "${HOME}/.bash_login" || -L "${HOME}/.bash_login" ]]; then
+        target="${HOME}/.bash_login"
+    else
+        target="${HOME}/.profile"
+        bash_only=1
+    fi
+
+    ensure_shell_loader "${target}" "${bash_only}" 'Bash 登录 shell'
 }
 
 apply_installed_shell_settings() {
-    local settings_file="${HOME}/.config/my-linux-config/shell/utf8.sh"
+    local settings_file="${HOME}/.config/my-linux-config/shell/init.sh"
     local charmap=""
 
     if [[ ! -r "${settings_file}" ]]; then
-        warn "无法读取 ${settings_file}，当前 TTY 设置未自动应用。"
+        warn "无法读取 ${settings_file}，当前 shell 和 TTY 设置未自动应用。"
         return
     fi
 
@@ -465,7 +567,7 @@ apply_installed_shell_settings() {
     # separately at the end.
     # shellcheck source=/dev/null
     . "${settings_file}"
-    log '已应用当前安装进程可直接设置的 UTF-8 和 Linux TTY 配置'
+    log '已应用当前安装进程可直接设置的 shell、UTF-8 和 Linux TTY 配置'
 
     if command -v locale >/dev/null 2>&1; then
         charmap="$(locale charmap 2>/dev/null)" || charmap=""
@@ -506,7 +608,7 @@ reload_tmux() {
 show_activation_instructions() {
     printf '\n'
     log '当前 Bash/Zsh 立即生效命令（README 的完整一键命令会自动执行）：'
-    printf '  . "$HOME/.config/my-linux-config/shell/utf8.sh" && . "$HOME/.config/my-linux-config/shell/codex.sh"\n'
+    printf '  . "$HOME/.config/my-linux-config/shell/init.sh"\n'
     log '如果当前已有打开的 Vim，请在每个 Vim 中执行：'
     printf '  :source ~/.vimrc\n'
 }
@@ -516,14 +618,20 @@ main() {
 
     TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/my-linux-config.XXXXXX")"
 
-    ensure_managed_config '.tmux.conf' "${HOME}/.tmux.conf" '#' 'tmux'
-    ensure_managed_config '.vimrc' "${HOME}/.vimrc" '"' 'Vim'
-    install_config 'shell/utf8.sh' \
-        "${HOME}/.config/my-linux-config/shell/utf8.sh"
-    install_config 'shell/codex.sh' \
-        "${HOME}/.config/my-linux-config/shell/codex.sh"
-    ensure_shell_loader "${HOME}/.bashrc"
-    ensure_shell_loader "${HOME}/.zshrc"
+    ensure_managed_config \
+        'configs/tmux/tmux.conf' \
+        "${HOME}/.tmux.conf" \
+        '#' \
+        'tmux'
+    ensure_managed_config \
+        'configs/vim/vimrc' \
+        "${HOME}/.vimrc" \
+        '"' \
+        'Vim'
+    install_shell_configs
+    ensure_shell_loader "${HOME}/.bashrc" 0 'Bash'
+    ensure_bash_login_loader
+    ensure_shell_loader "${HOME}/.zshrc" 0 'Zsh'
     apply_installed_shell_settings
     reload_tmux
 
