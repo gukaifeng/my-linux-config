@@ -95,11 +95,16 @@ install_config() {
         return
     fi
 
-    if [[ -d "${target}" && ! -L "${target}" ]]; then
+    if [[ -L "${target}" ]]; then
+        warn "${target} 是符号链接，为避免破坏链接，未自动替换。"
+        return
+    fi
+
+    if [[ -d "${target}" ]]; then
         die "${target} 是目录，无法将其替换为配置文件。"
     fi
 
-    if [[ -e "${target}" || -L "${target}" ]]; then
+    if [[ -e "${target}" ]]; then
         backup_file "${target}"
     fi
 
@@ -117,41 +122,36 @@ install_config() {
     log "已安装 ${target}"
 }
 
-ensure_shell_loader() {
-    local target="$1"
-    local begin_marker='# >>> my-linux-config >>>'
-    local end_marker='# <<< my-linux-config <<<'
-    local utf8_condition_line='if [ -r "$HOME/.config/my-linux-config/shell/utf8.sh" ]; then'
-    local utf8_source_line='    . "$HOME/.config/my-linux-config/shell/utf8.sh"'
-    local codex_condition_line='if [ -r "$HOME/.config/my-linux-config/shell/codex.sh" ]; then'
-    local codex_source_line='    . "$HOME/.config/my-linux-config/shell/codex.sh"'
-    local expected_block=""
-    local actual_block=""
+ensure_managed_config() {
+    local repository_path="$1"
+    local target="$2"
+    local comment_prefix="$3"
+    local config_name="$4"
+    local begin_marker="${comment_prefix} >>> my-linux-config >>>"
+    local end_marker="${comment_prefix} <<< my-linux-config <<<"
+    local staged="${TMP_DIR}/${repository_path}"
+    local unmanaged_file=""
+    local missing_file=""
+    local actual_file=""
+    local target_tmp=""
     local begin_count=0
     local end_count=0
     local begin_line=0
     local end_line=0
-    local target_tmp=""
+    local has_replacement=0
+    local line=""
+
+    fetch_file "${repository_path}" "${staged}"
 
     if [[ -L "${target}" ]]; then
-        warn "${target} 是符号链接，为避免破坏链接，未自动修改。请手动加载 Bash/Zsh 配置。"
+        warn "${target} 是符号链接，为避免破坏链接，未自动修改 ${config_name} 配置。"
         return
     fi
 
     if [[ -d "${target}" ]]; then
-        warn "${target} 是目录，无法自动添加 Bash/Zsh 配置。"
+        warn "${target} 是目录，无法自动添加 ${config_name} 配置。"
         return
     fi
-
-    printf -v expected_block '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' \
-        "${begin_marker}" \
-        "${utf8_condition_line}" \
-        "${utf8_source_line}" \
-        'fi' \
-        "${codex_condition_line}" \
-        "${codex_source_line}" \
-        'fi' \
-        "${end_marker}"
 
     if [[ -f "${target}" ]]; then
         begin_count="$(grep -Fxc "${begin_marker}" "${target}" || true)"
@@ -168,52 +168,283 @@ ensure_shell_loader() {
             if [[ "${begin_line}" -ge "${end_line}" ]]; then
                 die "${target} 中的 my-linux-config 标记顺序错误，请先手动检查。"
             fi
+        fi
+    fi
 
-            actual_block="$(
-                sed -n "${begin_line},${end_line}p" "${target}"
-            )"
-            if [[ "${actual_block}" == "${expected_block}" ]]; then
-                log "无需更新 ${target} 中的 Bash/Zsh 配置加载项"
-                return
+    unmanaged_file="$(mktemp "${TMP_DIR}/unmanaged.XXXXXX")"
+    missing_file="$(mktemp "${TMP_DIR}/missing.XXXXXX")"
+    actual_file="$(mktemp "${TMP_DIR}/actual.XXXXXX")"
+
+    if [[ -f "${target}" && "${begin_count}" -eq 1 ]]; then
+        awk -v begin="${begin_marker}" -v end="${end_marker}" '
+            $0 == begin { in_managed_block = 1; next }
+            $0 == end { in_managed_block = 0; next }
+            !in_managed_block { print }
+        ' "${target}" > "${unmanaged_file}"
+
+        awk -v begin="${begin_marker}" -v end="${end_marker}" '
+            $0 == begin { in_managed_block = 1; next }
+            $0 == end { exit }
+            in_managed_block { print }
+        ' "${target}" > "${actual_file}"
+    elif [[ -f "${target}" ]]; then
+        cp "${target}" "${unmanaged_file}"
+    fi
+
+    # Only lines that are not already present in the user's own configuration
+    # belong in our managed block. This avoids duplicate settings while keeping
+    # every line outside the block untouched.
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        [[ -n "${line}" ]] || continue
+        if ! grep -Fqx -- "${line}" "${unmanaged_file}" &&
+            ! grep -Fqx -- "${line}" "${missing_file}"
+        then
+            printf '%s\n' "${line}" >> "${missing_file}"
+        fi
+    done < "${staged}"
+
+    if [[ "${begin_count}" -eq 1 ]] &&
+        cmp -s "${missing_file}" "${actual_file}"
+    then
+        log "无需更新 ${target} 中的 ${config_name} 配置"
+        return
+    fi
+
+    if [[ "${begin_count}" -eq 0 && ! -s "${missing_file}" ]]; then
+        log "${target} 已包含全部 ${config_name} 配置，无需修改"
+        return
+    fi
+
+    if [[ -f "${target}" ]]; then
+        backup_file "${target}"
+    fi
+
+    mkdir -p "$(dirname "${target}")"
+    target_tmp="$(mktemp "${target}.my-linux-config.XXXXXX")"
+
+    if [[ "${begin_count}" -eq 1 ]]; then
+        if [[ -s "${missing_file}" ]]; then
+            has_replacement=1
+        fi
+        awk \
+            -v begin="${begin_marker}" \
+            -v end="${end_marker}" \
+            -v replacement="${missing_file}" \
+            -v has_replacement="${has_replacement}" '
+            $0 == begin {
+                if (has_replacement == 1) {
+                    print begin
+                    while ((getline replacement_line < replacement) > 0) {
+                        print replacement_line
+                    }
+                    close(replacement)
+                    print end
+                }
+                in_managed_block = 1
+                next
+            }
+            $0 == end {
+                in_managed_block = 0
+                next
+            }
+            !in_managed_block { print }
+        ' "${target}" > "${target_tmp}"
+        chmod --reference="${target}" "${target_tmp}" 2>/dev/null ||
+            chmod 0644 "${target_tmp}"
+    else
+        if [[ -f "${target}" ]]; then
+            cp -p "${target}" "${target_tmp}"
+        else
+            chmod 0644 "${target_tmp}"
+        fi
+
+        if [[ -s "${target_tmp}" ]]; then
+            if [[ -n "$(tail -c 1 "${target_tmp}")" ]]; then
+                printf '\n' >> "${target_tmp}"
+            fi
+            printf '\n' >> "${target_tmp}"
+        fi
+
+        printf '%s\n' "${begin_marker}" >> "${target_tmp}"
+        while IFS= read -r line || [[ -n "${line}" ]]; do
+            printf '%s\n' "${line}" >> "${target_tmp}"
+        done < "${missing_file}"
+        printf '%s\n' "${end_marker}" >> "${target_tmp}"
+    fi
+
+    mv -f "${target_tmp}" "${target}"
+    log "已合并 ${config_name} 配置到 ${target}"
+}
+
+shell_file_loads() {
+    local target="$1"
+    local settings_path="$2"
+
+    awk -v dot_command=". \"\$HOME/${settings_path}\"" \
+        -v source_command="source \"\$HOME/${settings_path}\"" '
+        {
+            line = $0
+            sub(/^[[:space:]]*/, "", line)
+            sub(/[[:space:]]*$/, "", line)
+            if (line == dot_command || line == source_command) {
+                found = 1
+            }
+        }
+        END { exit(found ? 0 : 1) }
+    ' "${target}"
+}
+
+ensure_shell_loader() {
+    local target="$1"
+    local begin_marker='# >>> my-linux-config >>>'
+    local end_marker='# <<< my-linux-config <<<'
+    local utf8_condition_line='if [ -r "$HOME/.config/my-linux-config/shell/utf8.sh" ]; then'
+    local utf8_source_line='    . "$HOME/.config/my-linux-config/shell/utf8.sh"'
+    local codex_condition_line='if [ -r "$HOME/.config/my-linux-config/shell/codex.sh" ]; then'
+    local codex_source_line='    . "$HOME/.config/my-linux-config/shell/codex.sh"'
+    local unmanaged_file=""
+    local expected_file=""
+    local actual_file=""
+    local begin_count=0
+    local end_count=0
+    local begin_line=0
+    local end_line=0
+    local need_utf8=1
+    local need_codex=1
+    local target_tmp=""
+
+    if [[ -L "${target}" ]]; then
+        warn "${target} 是符号链接，为避免破坏链接，未自动修改。请手动加载 Bash/Zsh 配置。"
+        return
+    fi
+
+    if [[ -d "${target}" ]]; then
+        warn "${target} 是目录，无法自动添加 Bash/Zsh 配置。"
+        return
+    fi
+
+    if [[ -f "${target}" ]]; then
+        begin_count="$(grep -Fxc "${begin_marker}" "${target}" || true)"
+        end_count="$(grep -Fxc "${end_marker}" "${target}" || true)"
+
+        if [[ "${begin_count}" -gt 1 || "${end_count}" -gt 1 ||
+              "${begin_count}" -ne "${end_count}" ]]; then
+            die "${target} 中的 my-linux-config 标记不完整或重复，请先手动检查。"
+        fi
+
+        if [[ "${begin_count}" -eq 1 ]]; then
+            begin_line="$(grep -nFx "${begin_marker}" "${target}" | cut -d: -f1)"
+            end_line="$(grep -nFx "${end_marker}" "${target}" | cut -d: -f1)"
+            if [[ "${begin_line}" -ge "${end_line}" ]]; then
+                die "${target} 中的 my-linux-config 标记顺序错误，请先手动检查。"
             fi
         fi
     fi
 
-    target_tmp="$(mktemp "${target}.my-linux-config.XXXXXX")"
+    unmanaged_file="$(mktemp "${TMP_DIR}/shell-unmanaged.XXXXXX")"
+    expected_file="$(mktemp "${TMP_DIR}/shell-expected.XXXXXX")"
+    actual_file="$(mktemp "${TMP_DIR}/shell-actual.XXXXXX")"
+
+    if [[ -f "${target}" && "${begin_count}" -eq 1 ]]; then
+        awk -v begin="${begin_marker}" -v end="${end_marker}" '
+            $0 == begin { in_managed_block = 1; next }
+            $0 == end { in_managed_block = 0; next }
+            !in_managed_block { print }
+        ' "${target}" > "${unmanaged_file}"
+
+        sed -n "${begin_line},${end_line}p" "${target}" > "${actual_file}"
+    elif [[ -f "${target}" ]]; then
+        cp "${target}" "${unmanaged_file}"
+    fi
+
+    if shell_file_loads \
+        "${unmanaged_file}" \
+        '.config/my-linux-config/shell/utf8.sh'
+    then
+        need_utf8=0
+    fi
+
+    if shell_file_loads \
+        "${unmanaged_file}" \
+        '.config/my-linux-config/shell/codex.sh'
+    then
+        need_codex=0
+    fi
+
+    if [[ "${need_utf8}" -eq 1 || "${need_codex}" -eq 1 ]]; then
+        printf '%s\n' "${begin_marker}" >> "${expected_file}"
+        if [[ "${need_utf8}" -eq 1 ]]; then
+            printf '%s\n%s\n%s\n' \
+                "${utf8_condition_line}" \
+                "${utf8_source_line}" \
+                'fi' \
+                >> "${expected_file}"
+        fi
+        if [[ "${need_codex}" -eq 1 ]]; then
+            printf '%s\n%s\n%s\n' \
+                "${codex_condition_line}" \
+                "${codex_source_line}" \
+                'fi' \
+                >> "${expected_file}"
+        fi
+        printf '%s\n' "${end_marker}" >> "${expected_file}"
+    fi
+
+    if [[ "${begin_count}" -eq 1 ]] &&
+        cmp -s "${expected_file}" "${actual_file}"
+    then
+        log "无需更新 ${target} 中的 Bash/Zsh 配置加载项"
+        return
+    fi
+
+    if [[ "${begin_count}" -eq 0 && ! -s "${expected_file}" ]]; then
+        log "${target} 已加载全部 Bash/Zsh 配置，无需修改"
+        return
+    fi
+
     if [[ -f "${target}" ]]; then
         backup_file "${target}"
-        if [[ "${begin_count}" -eq 1 ]]; then
-            awk -v begin="${begin_marker}" -v end="${end_marker}" '
-                $0 == begin { in_managed_block = 1; next }
-                $0 == end { in_managed_block = 0; next }
-                !in_managed_block { print }
-            ' "${target}" > "${target_tmp}"
-            chmod --reference="${target}" "${target_tmp}" 2>/dev/null ||
-                chmod 0644 "${target_tmp}"
-        else
-            cp -p "${target}" "${target_tmp}"
-        fi
-    else
-        chmod 0644 "${target_tmp}"
     fi
 
-    if [[ -s "${target_tmp}" ]]; then
-        if [[ -n "$(tail -c 1 "${target_tmp}")" ]]; then
+    target_tmp="$(mktemp "${target}.my-linux-config.XXXXXX")"
+    if [[ "${begin_count}" -eq 1 ]]; then
+        awk \
+            -v begin="${begin_marker}" \
+            -v end="${end_marker}" \
+            -v replacement="${expected_file}" '
+            $0 == begin {
+                while ((getline replacement_line < replacement) > 0) {
+                    print replacement_line
+                }
+                close(replacement)
+                in_managed_block = 1
+                next
+            }
+            $0 == end {
+                in_managed_block = 0
+                next
+            }
+            !in_managed_block { print }
+        ' "${target}" > "${target_tmp}"
+        chmod --reference="${target}" "${target_tmp}" 2>/dev/null ||
+            chmod 0644 "${target_tmp}"
+    else
+        if [[ -f "${target}" ]]; then
+            cp -p "${target}" "${target_tmp}"
+        else
+            chmod 0644 "${target_tmp}"
+        fi
+
+        if [[ -s "${target_tmp}" ]]; then
+            if [[ -n "$(tail -c 1 "${target_tmp}")" ]]; then
+                printf '\n' >> "${target_tmp}"
+            fi
             printf '\n' >> "${target_tmp}"
         fi
-        printf '\n' >> "${target_tmp}"
+        while IFS= read -r line || [[ -n "${line}" ]]; do
+            printf '%s\n' "${line}" >> "${target_tmp}"
+        done < "${expected_file}"
     fi
-
-    printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
-        "${begin_marker}" \
-        "${utf8_condition_line}" \
-        "${utf8_source_line}" \
-        'fi' \
-        "${codex_condition_line}" \
-        "${codex_source_line}" \
-        'fi' \
-        "${end_marker}" \
-        >> "${target_tmp}"
 
     mv -f "${target_tmp}" "${target}"
     log "已在 ${target} 中启用 Bash/Zsh 配置"
@@ -285,8 +516,8 @@ main() {
 
     TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/my-linux-config.XXXXXX")"
 
-    install_config '.tmux.conf' "${HOME}/.tmux.conf"
-    install_config '.vimrc' "${HOME}/.vimrc"
+    ensure_managed_config '.tmux.conf' "${HOME}/.tmux.conf" '#' 'tmux'
+    ensure_managed_config '.vimrc' "${HOME}/.vimrc" '"' 'Vim'
     install_config 'shell/utf8.sh' \
         "${HOME}/.config/my-linux-config/shell/utf8.sh"
     install_config 'shell/codex.sh' \
