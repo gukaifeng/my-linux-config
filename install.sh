@@ -15,18 +15,81 @@ fi
 TMP_DIR=""
 BACKUP_DIR=""
 BACKUP_RUN_ID=""
+OUT_RESET=""
+OUT_BOLD=""
+OUT_DIM=""
+OUT_CYAN=""
+OUT_GREEN=""
+ERR_RESET=""
+ERR_YELLOW=""
+ERR_RED=""
+
+init_output_style() {
+    if [[ -t 1 && "${TERM:-dumb}" != "dumb" &&
+          "${NO_COLOR+x}" != "x" ]]; then
+        OUT_RESET=$'\033[0m'
+        OUT_BOLD=$'\033[1m'
+        OUT_DIM=$'\033[2m'
+        OUT_CYAN=$'\033[36m'
+        OUT_GREEN=$'\033[32m'
+    fi
+
+    if [[ -t 2 && "${TERM:-dumb}" != "dumb" &&
+          "${NO_COLOR+x}" != "x" ]]; then
+        ERR_RESET=$'\033[0m'
+        ERR_YELLOW=$'\033[33m'
+        ERR_RED=$'\033[31m'
+    fi
+}
 
 log() {
-    printf '[my-linux-config] %s\n' "$*"
+    printf '  %b->%b %s\n' "${OUT_CYAN}" "${OUT_RESET}" "$*"
 }
 
 warn() {
-    printf '[my-linux-config] 警告：%s\n' "$*" >&2
+    printf '  %b[WARN]%b %s\n' \
+        "${ERR_YELLOW}" "${ERR_RESET}" "$*" >&2
 }
 
 die() {
-    printf '[my-linux-config] 错误：%s\n' "$*" >&2
+    printf '  %b[ERROR]%b %s\n' \
+        "${ERR_RED}" "${ERR_RESET}" "$*" >&2
     exit 1
+}
+
+print_banner() {
+    printf '\n%b%bmy-linux-config%b\n' \
+        "${OUT_BOLD}" "${OUT_CYAN}" "${OUT_RESET}"
+    printf '%b远端 Linux 配置安装器%b\n' \
+        "${OUT_DIM}" "${OUT_RESET}"
+}
+
+section() {
+    printf '\n%b==>%b %b%s%b\n' \
+        "${OUT_CYAN}" "${OUT_RESET}" \
+        "${OUT_BOLD}" "$*" "${OUT_RESET}"
+}
+
+success() {
+    printf '\n  %b[OK]%b %b%s%b\n' \
+        "${OUT_GREEN}" "${OUT_RESET}" \
+        "${OUT_BOLD}" "$*" "${OUT_RESET}"
+}
+
+format_path() {
+    local path="$1"
+
+    case "${path}" in
+        "${HOME}")
+            printf '~'
+            ;;
+        "${HOME}/"*)
+            printf '~/%s' "${path#"${HOME}/"}"
+            ;;
+        *)
+            printf '%s' "${path}"
+            ;;
+    esac
 }
 
 cleanup() {
@@ -86,6 +149,8 @@ backup_file() {
     local target="$1"
     local relative_path=""
     local backup_path=""
+    local target_display=""
+    local backup_display=""
 
     ensure_backup_dir
 
@@ -101,25 +166,30 @@ backup_file() {
     backup_path="${BACKUP_DIR}/${relative_path}.${BACKUP_RUN_ID}.bak"
     mkdir -p "$(dirname "${backup_path}")"
     cp -a "${target}" "${backup_path}"
-    log "已备份 ${target} 到 ${backup_path}"
+    target_display="$(format_path "${target}")"
+    backup_display="$(format_path "${backup_path}")"
+    log "已备份 ${target_display} -> ${backup_display}"
 }
 
 install_staged_config() {
     local staged="$1"
     local target="$2"
+    local target_display=""
     local target_tmp=""
 
+    target_display="$(format_path "${target}")"
+
     if [[ -f "${target}" ]] && cmp -s "${staged}" "${target}"; then
-        log "无需更新 ${target}"
+        log "${target_display} 无需更新"
         return
     fi
 
     if [[ -L "${target}" ]]; then
-        die "${target} 是符号链接；为避免破坏链接，未自动替换。请先手动检查该项目专用路径。"
+        die "${target_display} 是符号链接；为避免破坏链接，未自动替换。请先手动检查该项目专用路径。"
     fi
 
     if [[ -d "${target}" ]]; then
-        die "${target} 是目录，无法将其替换为配置文件。"
+        die "${target_display} 是目录，无法将其替换为配置文件。"
     fi
 
     if [[ -e "${target}" ]]; then
@@ -130,14 +200,14 @@ install_staged_config() {
     target_tmp="$(mktemp "${target}.my-linux-config.XXXXXX")"
     cp "${staged}" "${target_tmp}" || {
         rm -f "${target_tmp}"
-        die "无法准备 ${target}。"
+        die "无法准备 ${target_display}。"
     }
     chmod 0644 "${target_tmp}" || {
         rm -f "${target_tmp}"
-        die "无法设置 ${target} 的权限。"
+        die "无法设置 ${target_display} 的权限。"
     }
     mv -f "${target_tmp}" "${target}"
-    log "已安装 ${target}"
+    log "已安装 ${target_display}"
 }
 
 install_config() {
@@ -235,16 +305,18 @@ ensure_managed_config() {
     local end_line=0
     local has_replacement=0
     local line=""
+    local target_display=""
 
     fetch_file "${repository_path}" "${staged}"
+    target_display="$(format_path "${target}")"
 
     if [[ -L "${target}" ]]; then
-        warn "${target} 是符号链接，为避免破坏链接，未自动修改 ${config_name} 配置。"
+        warn "${target_display} 是符号链接，为避免破坏链接，未自动修改 ${config_name} 配置。"
         return
     fi
 
     if [[ -d "${target}" ]]; then
-        warn "${target} 是目录，无法自动添加 ${config_name} 配置。"
+        warn "${target_display} 是目录，无法自动添加 ${config_name} 配置。"
         return
     fi
 
@@ -254,14 +326,14 @@ ensure_managed_config() {
 
         if [[ "${begin_count}" -gt 1 || "${end_count}" -gt 1 ||
               "${begin_count}" -ne "${end_count}" ]]; then
-            die "${target} 中的 my-linux-config 标记不完整或重复，请先手动检查。"
+            die "${target_display} 中的 my-linux-config 标记不完整或重复，请先手动检查。"
         fi
 
         if [[ "${begin_count}" -eq 1 ]]; then
             begin_line="$(grep -nFx "${begin_marker}" "${target}" | cut -d: -f1)"
             end_line="$(grep -nFx "${end_marker}" "${target}" | cut -d: -f1)"
             if [[ "${begin_line}" -ge "${end_line}" ]]; then
-                die "${target} 中的 my-linux-config 标记顺序错误，请先手动检查。"
+                die "${target_display} 中的 my-linux-config 标记顺序错误，请先手动检查。"
             fi
         fi
     fi
@@ -301,12 +373,12 @@ ensure_managed_config() {
     if [[ "${begin_count}" -eq 1 ]] &&
         cmp -s "${missing_file}" "${actual_file}"
     then
-        log "无需更新 ${target} 中的 ${config_name} 配置"
+        log "${target_display} 中的 ${config_name} 配置无需更新"
         return
     fi
 
     if [[ "${begin_count}" -eq 0 && ! -s "${missing_file}" ]]; then
-        log "${target} 已包含全部 ${config_name} 配置，无需修改"
+        log "${target_display} 已包含全部 ${config_name} 配置"
         return
     fi
 
@@ -368,7 +440,7 @@ ensure_managed_config() {
     fi
 
     mv -f "${target_tmp}" "${target}"
-    log "已合并 ${config_name} 配置到 ${target}"
+    log "已合并 ${config_name} 配置到 ${target_display}"
 }
 
 shell_file_loads() {
@@ -407,14 +479,17 @@ ensure_shell_loader() {
     local end_line=0
     local need_loader=1
     local target_tmp=""
+    local target_display=""
+
+    target_display="$(format_path "${target}")"
 
     if [[ -L "${target}" ]]; then
-        warn "${target} 是符号链接，为避免破坏链接，未自动添加 ${loader_name} 加载项。"
+        warn "${target_display} 是符号链接，为避免破坏链接，未自动添加 ${loader_name} 加载项。"
         return
     fi
 
     if [[ -d "${target}" ]]; then
-        warn "${target} 是目录，无法自动添加 ${loader_name} 加载项。"
+        warn "${target_display} 是目录，无法自动添加 ${loader_name} 加载项。"
         return
     fi
 
@@ -424,14 +499,14 @@ ensure_shell_loader() {
 
         if [[ "${begin_count}" -gt 1 || "${end_count}" -gt 1 ||
               "${begin_count}" -ne "${end_count}" ]]; then
-            die "${target} 中的 my-linux-config 标记不完整或重复，请先手动检查。"
+            die "${target_display} 中的 my-linux-config 标记不完整或重复，请先手动检查。"
         fi
 
         if [[ "${begin_count}" -eq 1 ]]; then
             begin_line="$(grep -nFx "${begin_marker}" "${target}" | cut -d: -f1)"
             end_line="$(grep -nFx "${end_marker}" "${target}" | cut -d: -f1)"
             if [[ "${begin_line}" -ge "${end_line}" ]]; then
-                die "${target} 中的 my-linux-config 标记顺序错误，请先手动检查。"
+                die "${target_display} 中的 my-linux-config 标记顺序错误，请先手动检查。"
             fi
         fi
     fi
@@ -476,12 +551,12 @@ ensure_shell_loader() {
     if [[ "${begin_count}" -eq 1 ]] &&
         cmp -s "${expected_file}" "${actual_file}"
     then
-        log "无需更新 ${target} 中的 ${loader_name} 加载项"
+        log "${target_display} 中的 ${loader_name} 加载项无需更新"
         return
     fi
 
     if [[ "${begin_count}" -eq 0 && ! -s "${expected_file}" ]]; then
-        log "${target} 已加载 ${loader_name} 配置，无需修改"
+        log "${target_display} 已加载 ${loader_name} 配置"
         return
     fi
 
@@ -530,7 +605,7 @@ ensure_shell_loader() {
     fi
 
     mv -f "${target_tmp}" "${target}"
-    log "已在 ${target} 中启用 ${loader_name} 配置"
+    log "已在 ${target_display} 中启用 ${loader_name} 配置"
 }
 
 ensure_bash_login_loader() {
@@ -566,51 +641,60 @@ reload_tmux() {
     fi
 
     if tmux_error="$(tmux source-file "${HOME}/.tmux.conf" 2>&1)"; then
-        log "已执行 tmux source-file ${HOME}/.tmux.conf"
+        log '已执行 tmux source-file ~/.tmux.conf'
     else
         warn "未能重载 tmux（通常是因为当前没有运行中的 tmux server）；新会话仍会自动读取配置。"
         if [[ -n "${tmux_error}" ]]; then
-            printf '[tmux] %s\n' "${tmux_error}" >&2
+            printf '    %b%s%b\n' \
+                "${ERR_RED}" "${tmux_error}" "${ERR_RESET}" >&2
         fi
     fi
 }
 
 show_activation_instructions() {
-    printf '\n'
-    log '如需让当前 Bash 立即生效，请执行：'
-    printf '  source ~/.bashrc\n'
-    log '如需让当前 Zsh 立即生效，请执行：'
-    printf '  source ~/.zshrc\n'
-    log '如果当前已有打开的 Vim，请在每个 Vim 中执行：'
-    printf '  :source ~/.vimrc\n'
+    section '当前 shell 生效'
+    printf '  %b. "$HOME/.config/my-linux-config/shell/init.sh"%b\n' \
+        "${OUT_GREEN}" "${OUT_RESET}"
 }
 
 main() {
+    init_output_style
+    print_banner
+
     [[ -n "${HOME:-}" ]] || die 'HOME 环境变量未设置。'
 
     TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/my-linux-config.XXXXXX")"
 
+    section 'tmux'
     ensure_managed_config \
         'configs/tmux/tmux.conf' \
         "${HOME}/.tmux.conf" \
         '#' \
         'tmux'
+
+    section 'Vim'
     ensure_managed_config \
         'configs/vim/vimrc' \
         "${HOME}/.vimrc" \
         '"' \
         'Vim'
+
+    section 'Shell'
     install_shell_configs
     ensure_shell_loader "${HOME}/.bashrc" 0 'Bash'
     ensure_bash_login_loader
     ensure_shell_loader "${HOME}/.zshrc" 0 'Zsh'
+
+    section '重载'
     reload_tmux
 
     if [[ -n "${BACKUP_DIR}" ]]; then
-        log "旧配置备份目录：${BACKUP_DIR}"
+        log "旧配置备份目录：$(format_path "${BACKUP_DIR}")"
     fi
-    log '全部配置完成。'
+
+    success '全部配置完成'
     show_activation_instructions
+    printf '\n'
 }
 
 main "$@"
