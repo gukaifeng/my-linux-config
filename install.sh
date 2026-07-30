@@ -179,6 +179,36 @@ ensure_shell_loader() {
     log "已在 ${target} 中启用 UTF-8 配置"
 }
 
+apply_installed_shell_settings() {
+    local settings_file="${HOME}/.config/my-linux-config/shell/utf8.sh"
+    local charmap=""
+
+    if [[ ! -r "${settings_file}" ]]; then
+        warn "无法读取 ${settings_file}，当前 TTY 设置未自动应用。"
+        return
+    fi
+
+    # This updates the installer process and, through /dev/tty, any TTY setting
+    # that can safely take effect immediately. A child process cannot export
+    # variables back into its parent shell, so a parent-shell command is shown
+    # separately at the end.
+    # shellcheck source=/dev/null
+    . "${settings_file}"
+    log '已应用当前安装进程可直接设置的 UTF-8 和 Linux TTY 配置'
+
+    if command -v locale >/dev/null 2>&1; then
+        charmap="$(locale charmap 2>/dev/null)" || charmap=""
+        case "${charmap}" in
+            UTF-8|UTF8|utf-8|utf8)
+                log "当前安装进程字符集：${charmap}"
+                ;;
+            *)
+                warn 'en_US.UTF-8 未能生效；请执行 locale -a 确认远端 Linux 已安装该 locale。'
+                ;;
+        esac
+    fi
+}
+
 reload_tmux() {
     local tmux_error=""
 
@@ -202,6 +232,14 @@ reload_tmux() {
     fi
 }
 
+show_activation_instructions() {
+    printf '\n'
+    log '当前 Bash/Zsh 立即生效命令（README 的完整一键命令会自动执行）：'
+    printf '  . "$HOME/.config/my-linux-config/shell/utf8.sh"\n'
+    log '如果当前已有打开的 Vim，请在每个 Vim 中执行：'
+    printf '  :source ~/.vimrc\n'
+}
+
 main() {
     [[ -n "${HOME:-}" ]] || die 'HOME 环境变量未设置。'
 
@@ -213,13 +251,14 @@ main() {
         "${HOME}/.config/my-linux-config/shell/utf8.sh"
     ensure_shell_loader "${HOME}/.bashrc"
     ensure_shell_loader "${HOME}/.zshrc"
+    apply_installed_shell_settings
     reload_tmux
 
     if [[ -n "${BACKUP_DIR}" ]]; then
         log "旧配置备份目录：${BACKUP_DIR}"
     fi
-    log 'Bash/Zsh UTF-8 设置将在重新登录远端 shell 后生效。'
     log '全部配置完成。'
+    show_activation_instructions
 }
 
 main "$@"

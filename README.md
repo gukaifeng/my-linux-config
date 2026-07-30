@@ -8,14 +8,18 @@
 登录远端 Linux 后执行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/gukaifeng/my-linux-config/main/install.sh | bash
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/gukaifeng/my-linux-config/main/install.sh | bash) && . "$HOME/.config/my-linux-config/shell/utf8.sh"
 ```
 
 如果系统只有 `wget`：
 
 ```bash
-wget -qO- https://raw.githubusercontent.com/gukaifeng/my-linux-config/main/install.sh | bash
+(set -o pipefail; wget -qO- https://raw.githubusercontent.com/gukaifeng/my-linux-config/main/install.sh | bash) && . "$HOME/.config/my-linux-config/shell/utf8.sh"
 ```
+
+命令末尾的 `.` 会在当前 Bash/Zsh 中加载 UTF-8 配置。安装脚本是子进程，无法直接修改
+调用它的父 shell 环境，因此这一段不能省略；圆括号中的 `pipefail` 用于确保下载失败时
+不会继续加载旧配置。
 
 脚本会完成以下操作：
 
@@ -28,6 +32,8 @@ wget -qO- https://raw.githubusercontent.com/gukaifeng/my-linux-config/main/insta
    `~/.my-linux-config-backups/<日期时间>/`。
 5. 如果已安装 tmux，执行 `tmux source-file ~/.tmux.conf` 立即重载配置。
    当前没有运行中的 tmux server 时，配置会在下次启动 tmux 时生效。
+6. 尽可能立即应用 Linux TTY 和当前安装进程的 UTF-8 设置，并打印无法跨进程自动完成
+   的当前 shell/Vim 生效命令。
 
 重复执行是安全的：内容没有变化的配置文件不会被覆盖，也不会产生多余备份。
 
@@ -41,7 +47,7 @@ wget -qO- https://raw.githubusercontent.com/gukaifeng/my-linux-config/main/insta
 ```bash
 git clone git@github.com:gukaifeng/my-linux-config.git
 cd my-linux-config
-./install.sh
+./install.sh && . "$HOME/.config/my-linux-config/shell/utf8.sh"
 ```
 
 本地执行时，脚本直接使用当前仓库中的配置文件，不需要再次下载。
@@ -68,15 +74,23 @@ cd my-linux-config
 
 共用配置文件：[`shell/utf8.sh`](shell/utf8.sh)
 
-- 当前 locale 已经是 UTF-8 时保留原值；否则从系统实际支持的 locale 中依次选择
-  `C.UTF-8`、`en_US.UTF-8` 或 `zh_CN.UTF-8` 等常见名称。
-- 设置 `LANG` 和 `LC_CTYPE`，让命令输出、字符宽度判断及多字节字符编辑使用 UTF-8。
-- 不长期强制设置 `LC_ALL`；仅当继承到的 `LC_ALL` 不是 UTF-8、会覆盖上述设置时将其清除。
+- 固定设置 `LANG=en_US.UTF-8` 和 `LC_ALL=en_US.UTF-8`，让所有 locale 分类统一使用
+  美式英语规则和 UTF-8 编码。
+- `en_US` 决定消息、日期、排序等地区规则；`UTF-8` 支持中文及其他 Unicode 字符。
 - 在 Linux TTY 支持时启用 `stty iutf8`，帮助远端行规程正确擦除多字节字符。
 - Bash 中启用 Readline 的 8 位字符输入和直接输出，并在当前 Readline 版本支持时启用
   bracketed paste；Zsh 使用其默认的 locale 多字节字符处理。
-- 新配置在重新登录远端 shell 后生效。也可以根据当前 shell 手动执行
-  `source ~/.bashrc` 或 `source ~/.zshrc`。
+- README 中的完整一键命令会在安装完成后立即加载配置；如果只单独执行了
+  `./install.sh`，可以手动执行 `. "$HOME/.config/my-linux-config/shell/utf8.sh"`。
+
+## 立即生效
+
+| 配置 | 安装后的处理 |
+| --- | --- |
+| tmux | 自动执行 `tmux source-file ~/.tmux.conf`；没有运行中的 tmux server 时，下次启动自动读取 |
+| Linux TTY | 安装过程中直接应用 `stty iutf8`，管道安装时尝试通过 `/dev/tty` 应用 |
+| Bash/Zsh UTF-8 | 完整一键命令末尾在当前 shell 中加载；单独运行脚本时会打印手动加载命令 |
+| Vim | 新启动的 Vim 自动读取；已打开的 Vim 需要在 Vim 内执行 `:source ~/.vimrc` |
 
 可以使用以下命令检查最终生效的字符集：
 
@@ -84,5 +98,6 @@ cd my-linux-config
 locale charmap
 ```
 
-正常情况下应输出 `UTF-8`。如果远端 Linux 没有安装任何 UTF-8 locale，需要先通过该
-Linux 发行版的系统工具生成或安装一个；本脚本不会自动使用 `sudo` 修改系统 locale。
+正常情况下应输出 `UTF-8`。如果 `locale -a` 中没有 `en_US.UTF-8` 或 `en_US.utf8`，
+需要先通过该 Linux 发行版的系统工具生成或安装它；本脚本不会自动使用 `sudo` 修改
+系统 locale。
