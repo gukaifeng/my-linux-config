@@ -121,41 +121,78 @@ ensure_shell_loader() {
     local target="$1"
     local begin_marker='# >>> my-linux-config >>>'
     local end_marker='# <<< my-linux-config <<<'
-    local condition_line='if [ -r "$HOME/.config/my-linux-config/shell/utf8.sh" ]; then'
-    local source_line='    . "$HOME/.config/my-linux-config/shell/utf8.sh"'
+    local utf8_condition_line='if [ -r "$HOME/.config/my-linux-config/shell/utf8.sh" ]; then'
+    local utf8_source_line='    . "$HOME/.config/my-linux-config/shell/utf8.sh"'
+    local codex_condition_line='if [ -r "$HOME/.config/my-linux-config/shell/codex.sh" ]; then'
+    local codex_source_line='    . "$HOME/.config/my-linux-config/shell/codex.sh"'
+    local expected_block=""
+    local actual_block=""
+    local begin_count=0
+    local end_count=0
+    local begin_line=0
+    local end_line=0
     local target_tmp=""
 
     if [[ -L "${target}" ]]; then
-        warn "${target} 是符号链接，为避免破坏链接，未自动修改。请手动加载 UTF-8 配置。"
+        warn "${target} 是符号链接，为避免破坏链接，未自动修改。请手动加载 Bash/Zsh 配置。"
         return
     fi
 
     if [[ -d "${target}" ]]; then
-        warn "${target} 是目录，无法自动添加 UTF-8 配置。"
+        warn "${target} 是目录，无法自动添加 Bash/Zsh 配置。"
         return
     fi
 
-    if [[ -f "${target}" ]] &&
-        grep -Fqx "${begin_marker}" "${target}" &&
-        grep -Fqx "${condition_line}" "${target}" &&
-        grep -Fqx "${source_line}" "${target}" &&
-        grep -Fqx "${end_marker}" "${target}"
-    then
-        log "无需更新 ${target} 中的 UTF-8 配置加载项"
-        return
-    fi
+    printf -v expected_block '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' \
+        "${begin_marker}" \
+        "${utf8_condition_line}" \
+        "${utf8_source_line}" \
+        'fi' \
+        "${codex_condition_line}" \
+        "${codex_source_line}" \
+        'fi' \
+        "${end_marker}"
 
-    if [[ -f "${target}" ]] &&
-        { grep -Fqx "${begin_marker}" "${target}" ||
-          grep -Fqx "${end_marker}" "${target}"; }
-    then
-        die "${target} 中存在不完整的 my-linux-config 标记，请先手动检查。"
+    if [[ -f "${target}" ]]; then
+        begin_count="$(grep -Fxc "${begin_marker}" "${target}" || true)"
+        end_count="$(grep -Fxc "${end_marker}" "${target}" || true)"
+
+        if [[ "${begin_count}" -gt 1 || "${end_count}" -gt 1 ||
+              "${begin_count}" -ne "${end_count}" ]]; then
+            die "${target} 中的 my-linux-config 标记不完整或重复，请先手动检查。"
+        fi
+
+        if [[ "${begin_count}" -eq 1 ]]; then
+            begin_line="$(grep -nFx "${begin_marker}" "${target}" | cut -d: -f1)"
+            end_line="$(grep -nFx "${end_marker}" "${target}" | cut -d: -f1)"
+            if [[ "${begin_line}" -ge "${end_line}" ]]; then
+                die "${target} 中的 my-linux-config 标记顺序错误，请先手动检查。"
+            fi
+
+            actual_block="$(
+                sed -n "${begin_line},${end_line}p" "${target}"
+            )"
+            if [[ "${actual_block}" == "${expected_block}" ]]; then
+                log "无需更新 ${target} 中的 Bash/Zsh 配置加载项"
+                return
+            fi
+        fi
     fi
 
     target_tmp="$(mktemp "${target}.my-linux-config.XXXXXX")"
     if [[ -f "${target}" ]]; then
         backup_file "${target}"
-        cp -p "${target}" "${target_tmp}"
+        if [[ "${begin_count}" -eq 1 ]]; then
+            awk -v begin="${begin_marker}" -v end="${end_marker}" '
+                $0 == begin { in_managed_block = 1; next }
+                $0 == end { in_managed_block = 0; next }
+                !in_managed_block { print }
+            ' "${target}" > "${target_tmp}"
+            chmod --reference="${target}" "${target_tmp}" 2>/dev/null ||
+                chmod 0644 "${target_tmp}"
+        else
+            cp -p "${target}" "${target_tmp}"
+        fi
     else
         chmod 0644 "${target_tmp}"
     fi
@@ -167,16 +204,19 @@ ensure_shell_loader() {
         printf '\n' >> "${target_tmp}"
     fi
 
-    printf '%s\n%s\n%s\n%s\n' \
+    printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
         "${begin_marker}" \
-        "${condition_line}" \
-        "${source_line}" \
+        "${utf8_condition_line}" \
+        "${utf8_source_line}" \
         'fi' \
+        "${codex_condition_line}" \
+        "${codex_source_line}" \
+        'fi' \
+        "${end_marker}" \
         >> "${target_tmp}"
-    printf '%s\n' "${end_marker}" >> "${target_tmp}"
 
     mv -f "${target_tmp}" "${target}"
-    log "已在 ${target} 中启用 UTF-8 配置"
+    log "已在 ${target} 中启用 Bash/Zsh 配置"
 }
 
 apply_installed_shell_settings() {
@@ -235,7 +275,7 @@ reload_tmux() {
 show_activation_instructions() {
     printf '\n'
     log '当前 Bash/Zsh 立即生效命令（README 的完整一键命令会自动执行）：'
-    printf '  . "$HOME/.config/my-linux-config/shell/utf8.sh"\n'
+    printf '  . "$HOME/.config/my-linux-config/shell/utf8.sh" && . "$HOME/.config/my-linux-config/shell/codex.sh"\n'
     log '如果当前已有打开的 Vim，请在每个 Vim 中执行：'
     printf '  :source ~/.vimrc\n'
 }
@@ -249,6 +289,8 @@ main() {
     install_config '.vimrc' "${HOME}/.vimrc"
     install_config 'shell/utf8.sh' \
         "${HOME}/.config/my-linux-config/shell/utf8.sh"
+    install_config 'shell/codex.sh' \
+        "${HOME}/.config/my-linux-config/shell/codex.sh"
     ensure_shell_loader "${HOME}/.bashrc"
     ensure_shell_loader "${HOME}/.zshrc"
     apply_installed_shell_settings

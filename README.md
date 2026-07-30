@@ -1,6 +1,6 @@
 # my-linux-config
 
-我的远端 Linux 习惯配置。目前包含 tmux、Vim 和 Bash/Zsh UTF-8 配置。
+我的远端 Linux 习惯配置。目前包含 tmux、Vim、Bash/Zsh UTF-8 配置和 Codex 启动函数。
 安装脚本只面向远端 Linux，不负责配置本地终端模拟器或其他操作系统。
 
 ## 一键配置
@@ -8,26 +8,27 @@
 登录远端 Linux 后执行：
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/gukaifeng/my-linux-config/main/install.sh | bash) && . "$HOME/.config/my-linux-config/shell/utf8.sh"
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/gukaifeng/my-linux-config/main/install.sh | bash) && . "$HOME/.config/my-linux-config/shell/utf8.sh" && . "$HOME/.config/my-linux-config/shell/codex.sh"
 ```
 
 如果系统只有 `wget`：
 
 ```bash
-(set -o pipefail; wget -qO- https://raw.githubusercontent.com/gukaifeng/my-linux-config/main/install.sh | bash) && . "$HOME/.config/my-linux-config/shell/utf8.sh"
+(set -o pipefail; wget -qO- https://raw.githubusercontent.com/gukaifeng/my-linux-config/main/install.sh | bash) && . "$HOME/.config/my-linux-config/shell/utf8.sh" && . "$HOME/.config/my-linux-config/shell/codex.sh"
 ```
 
-命令末尾的 `.` 会在当前 Bash/Zsh 中加载 UTF-8 配置。安装脚本是子进程，无法直接修改
-调用它的父 shell 环境，因此这一段不能省略；圆括号中的 `pipefail` 用于确保下载失败时
-不会继续加载旧配置。
+命令末尾的两个 `.` 会在当前 Bash/Zsh 中加载 UTF-8 配置和 Codex 函数。安装脚本是
+子进程，无法直接修改调用它的父 shell 环境，因此这一段不能省略；圆括号中的
+`pipefail` 用于确保下载失败时不会继续加载旧配置。
 
 脚本会完成以下操作：
 
 1. 将仓库中的 [`.tmux.conf`](.tmux.conf) 安装到 `~/.tmux.conf`。
 2. 将仓库中的 [`.vimrc`](.vimrc) 安装到 `~/.vimrc`。
-3. 将 [`shell/utf8.sh`](shell/utf8.sh) 安装到
-   `~/.config/my-linux-config/shell/utf8.sh`，并在现有 `~/.bashrc` 和
-   `~/.zshrc` 末尾添加受管理的加载区块，不覆盖其中已有设置。
+3. 将 [`shell/utf8.sh`](shell/utf8.sh) 和 [`shell/codex.sh`](shell/codex.sh)
+   安装到 `~/.config/my-linux-config/shell/`，并在现有 `~/.bashrc` 和
+   `~/.zshrc` 末尾添加受管理的加载区块，使两个 shell 都自动加载它们，不覆盖其中
+   已有设置。
 4. 如果目标文件已有不同内容，先备份到
    `~/.my-linux-config-backups/<日期时间>/`。
 5. 如果已安装 tmux，执行 `tmux source-file ~/.tmux.conf` 立即重载配置。
@@ -47,7 +48,7 @@
 ```bash
 git clone git@github.com:gukaifeng/my-linux-config.git
 cd my-linux-config
-./install.sh && . "$HOME/.config/my-linux-config/shell/utf8.sh"
+./install.sh && . "$HOME/.config/my-linux-config/shell/utf8.sh" && . "$HOME/.config/my-linux-config/shell/codex.sh"
 ```
 
 本地执行时，脚本直接使用当前仓库中的配置文件，不需要再次下载。
@@ -83,13 +84,26 @@ cd my-linux-config
 - README 中的完整一键命令会在安装完成后立即加载配置；如果只单独执行了
   `./install.sh`，可以手动执行 `. "$HOME/.config/my-linux-config/shell/utf8.sh"`。
 
+### Codex
+
+共用配置文件：[`shell/codex.sh`](shell/codex.sh)
+
+- 在 Bash 和 Zsh 中定义 `codex` 函数。
+- 每次执行时提示已启用 `127.0.0.1:7890` mixed proxy，并仅为该次 Codex 进程设置
+  `HTTP_PROXY`、`HTTPS_PROXY` 和 `ALL_PROXY`。
+- 调用实际的 `codex` 命令并在原参数后添加 `--yolo`；`command codex` 会绕过同名
+  shell 函数，避免递归调用。
+- 安装脚本会通过 `~/.bashrc` 和 `~/.zshrc` 自动加载此函数。只单独执行
+  `./install.sh` 时，可在当前终端执行
+  `. "$HOME/.config/my-linux-config/shell/codex.sh"` 立即使用。
+
 ## 立即生效
 
 | 配置 | 安装后的处理 |
 | --- | --- |
 | tmux | 自动执行 `tmux source-file ~/.tmux.conf`；没有运行中的 tmux server 时，下次启动自动读取 |
 | Linux TTY | 安装过程中直接应用 `stty iutf8`，管道安装时尝试通过 `/dev/tty` 应用 |
-| Bash/Zsh UTF-8 | 完整一键命令末尾在当前 shell 中加载；单独运行脚本时会打印手动加载命令 |
+| Bash/Zsh UTF-8 和 Codex 函数 | 完整一键命令末尾在当前 shell 中加载；单独运行脚本时会打印手动加载命令 |
 | Vim | 新启动的 Vim 自动读取；已打开的 Vim 需要在 Vim 内执行 `:source ~/.vimrc` |
 
 可以使用以下命令检查最终生效的字符集：
