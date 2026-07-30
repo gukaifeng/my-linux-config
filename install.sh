@@ -92,6 +92,74 @@ format_path() {
     esac
 }
 
+shell_name_from_path() {
+    local shell_path="$1"
+    local shell_name="${shell_path##*/}"
+
+    shell_name="${shell_name#-}"
+    case "${shell_name}" in
+        bash|zsh)
+            printf '%s' "${shell_name}"
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+detect_user_shell() {
+    local candidate=""
+    local detected_shell=""
+    local user_name=""
+
+    if [[ -n "${MY_LINUX_CONFIG_SHELL:-}" ]]; then
+        candidate="${MY_LINUX_CONFIG_SHELL}"
+        if detected_shell="$(shell_name_from_path "${candidate}")"; then
+            printf '%s' "${detected_shell}"
+            return
+        fi
+        die "MY_LINUX_CONFIG_SHELL 只支持 bash 或 zsh，当前值：${candidate}"
+    fi
+
+    candidate="${SHELL:-}"
+    if [[ -n "${candidate}" ]] &&
+        detected_shell="$(shell_name_from_path "${candidate}")"
+    then
+        printf '%s' "${detected_shell}"
+        return
+    fi
+
+    user_name="$(id -un 2>/dev/null || true)"
+    if [[ -n "${user_name}" ]] && command -v getent >/dev/null 2>&1; then
+        candidate="$(
+            getent passwd "${user_name}" 2>/dev/null |
+                awk -F: 'NR == 1 { print $7; exit }'
+        )"
+        if [[ -n "${candidate}" ]] &&
+            detected_shell="$(shell_name_from_path "${candidate}")"
+        then
+            printf '%s' "${detected_shell}"
+            return
+        fi
+    fi
+
+    if [[ -n "${user_name}" && -r /etc/passwd ]]; then
+        candidate="$(
+            awk -F: -v user="${user_name}" '
+                $1 == user { print $7; exit }
+            ' /etc/passwd
+        )"
+        if [[ -n "${candidate}" ]] &&
+            detected_shell="$(shell_name_from_path "${candidate}")"
+        then
+            printf '%s' "${detected_shell}"
+            return
+        fi
+    fi
+
+    die '无法检测用户使用的是 Bash 还是 Zsh；请设置 MY_LINUX_CONFIG_SHELL=bash 或 MY_LINUX_CONFIG_SHELL=zsh 后重试。'
+}
+
 cleanup() {
     if [[ -n "${TMP_DIR}" && -d "${TMP_DIR}" ]]; then
         rm -rf "${TMP_DIR}"
@@ -465,6 +533,7 @@ ensure_shell_loader() {
     local target="$1"
     local bash_only="${2:-0}"
     local loader_name="${3:-Bash/Zsh}"
+    local enable_loader="${4:-1}"
     local begin_marker='# >>> my-linux-config >>>'
     local end_marker='# <<< my-linux-config <<<'
     local condition_line='if [ -r "$HOME/.config/my-linux-config/shell/init.sh" ]; then'
@@ -484,12 +553,16 @@ ensure_shell_loader() {
     target_display="$(format_path "${target}")"
 
     if [[ -L "${target}" ]]; then
-        warn "${target_display} 是符号链接，为避免破坏链接，未自动添加 ${loader_name} 加载项。"
+        if [[ "${enable_loader}" -eq 1 ]]; then
+            warn "${target_display} 是符号链接，为避免破坏链接，未自动添加 ${loader_name} 加载项。"
+        fi
         return
     fi
 
     if [[ -d "${target}" ]]; then
-        warn "${target_display} 是目录，无法自动添加 ${loader_name} 加载项。"
+        if [[ "${enable_loader}" -eq 1 ]]; then
+            warn "${target_display} 是目录，无法自动添加 ${loader_name} 加载项。"
+        fi
         return
     fi
 
@@ -499,6 +572,10 @@ ensure_shell_loader() {
 
         if [[ "${begin_count}" -gt 1 || "${end_count}" -gt 1 ||
               "${begin_count}" -ne "${end_count}" ]]; then
+            if [[ "${enable_loader}" -eq 0 ]]; then
+                warn "${target_display} 中的旧 my-linux-config 标记不完整或重复，未自动清理。"
+                return
+            fi
             die "${target_display} 中的 my-linux-config 标记不完整或重复，请先手动检查。"
         fi
 
@@ -506,6 +583,10 @@ ensure_shell_loader() {
             begin_line="$(grep -nFx "${begin_marker}" "${target}" | cut -d: -f1)"
             end_line="$(grep -nFx "${end_marker}" "${target}" | cut -d: -f1)"
             if [[ "${begin_line}" -ge "${end_line}" ]]; then
+                if [[ "${enable_loader}" -eq 0 ]]; then
+                    warn "${target_display} 中的旧 my-linux-config 标记顺序错误，未自动清理。"
+                    return
+                fi
                 die "${target_display} 中的 my-linux-config 标记顺序错误，请先手动检查。"
             fi
         fi
@@ -527,25 +608,27 @@ ensure_shell_loader() {
         cp "${target}" "${unmanaged_file}"
     fi
 
-    if shell_file_loads \
-        "${unmanaged_file}" \
-        '.config/my-linux-config/shell/init.sh'
-    then
-        need_loader=0
-    fi
-
-    if [[ "${need_loader}" -eq 1 ]]; then
-        printf '%s\n' "${begin_marker}" >> "${expected_file}"
-        if [[ "${bash_only}" -eq 1 ]]; then
-            printf '%s\n' "${bash_condition_line}" >> "${expected_file}"
-        else
-            printf '%s\n' "${condition_line}" >> "${expected_file}"
+    if [[ "${enable_loader}" -eq 1 ]]; then
+        if shell_file_loads \
+            "${unmanaged_file}" \
+            '.config/my-linux-config/shell/init.sh'
+        then
+            need_loader=0
         fi
-        printf '%s\n%s\n' \
-            "${source_line}" \
-            'fi' \
-            >> "${expected_file}"
-        printf '%s\n' "${end_marker}" >> "${expected_file}"
+
+        if [[ "${need_loader}" -eq 1 ]]; then
+            printf '%s\n' "${begin_marker}" >> "${expected_file}"
+            if [[ "${bash_only}" -eq 1 ]]; then
+                printf '%s\n' "${bash_condition_line}" >> "${expected_file}"
+            else
+                printf '%s\n' "${condition_line}" >> "${expected_file}"
+            fi
+            printf '%s\n%s\n' \
+                "${source_line}" \
+                'fi' \
+                >> "${expected_file}"
+            printf '%s\n' "${end_marker}" >> "${expected_file}"
+        fi
     fi
 
     if [[ "${begin_count}" -eq 1 ]] &&
@@ -556,7 +639,9 @@ ensure_shell_loader() {
     fi
 
     if [[ "${begin_count}" -eq 0 && ! -s "${expected_file}" ]]; then
-        log "${target_display} 已加载 ${loader_name} 配置"
+        if [[ "${enable_loader}" -eq 1 ]]; then
+            log "${target_display} 已加载 ${loader_name} 配置"
+        fi
         return
     fi
 
@@ -605,7 +690,11 @@ ensure_shell_loader() {
     fi
 
     mv -f "${target_tmp}" "${target}"
-    log "已在 ${target_display} 中启用 ${loader_name} 配置"
+    if [[ "${enable_loader}" -eq 1 ]]; then
+        log "已在 ${target_display} 中启用 ${loader_name} 配置"
+    else
+        log "已从 ${target_display} 移除旧的 ${loader_name} 加载区块"
+    fi
 }
 
 ensure_bash_login_loader() {
@@ -625,6 +714,29 @@ ensure_bash_login_loader() {
     fi
 
     ensure_shell_loader "${target}" "${bash_only}" 'Bash 登录 shell'
+}
+
+remove_bash_loaders() {
+    local target=""
+
+    for target in \
+        "${HOME}/.bashrc" \
+        "${HOME}/.bash_profile" \
+        "${HOME}/.bash_login" \
+        "${HOME}/.profile"
+    do
+        if [[ -e "${target}" || -L "${target}" ]]; then
+            ensure_shell_loader "${target}" 0 'Bash' 0
+        fi
+    done
+}
+
+remove_zsh_loader() {
+    local target="${HOME}/.zshrc"
+
+    if [[ -e "${target}" || -L "${target}" ]]; then
+        ensure_shell_loader "${target}" 0 'Zsh' 0
+    fi
 }
 
 reload_tmux() {
@@ -658,10 +770,22 @@ show_activation_instructions() {
 }
 
 main() {
+    local user_shell=""
+    local user_shell_name=""
+
     init_output_style
     print_banner
 
     [[ -n "${HOME:-}" ]] || die 'HOME 环境变量未设置。'
+    user_shell="$(detect_user_shell)"
+    case "${user_shell}" in
+        bash)
+            user_shell_name='Bash'
+            ;;
+        zsh)
+            user_shell_name='Zsh'
+            ;;
+    esac
 
     TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/my-linux-config.XXXXXX")"
 
@@ -679,11 +803,20 @@ main() {
         '"' \
         'Vim'
 
-    section 'Shell'
+    section "Shell (${user_shell_name})"
+    log "检测到用户使用 ${user_shell_name}"
     install_shell_configs
-    ensure_shell_loader "${HOME}/.bashrc" 0 'Bash'
-    ensure_bash_login_loader
-    ensure_shell_loader "${HOME}/.zshrc" 0 'Zsh'
+    case "${user_shell}" in
+        bash)
+            ensure_shell_loader "${HOME}/.bashrc" 0 'Bash'
+            ensure_bash_login_loader
+            remove_zsh_loader
+            ;;
+        zsh)
+            ensure_shell_loader "${HOME}/.zshrc" 0 'Zsh'
+            remove_bash_loaders
+            ;;
+    esac
 
     section '重载'
     reload_tmux
