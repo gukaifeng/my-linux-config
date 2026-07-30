@@ -9,23 +9,64 @@ macOS。
 登录远端 Linux 后执行：
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/gukaifeng/my-linux-config/main/install.sh | bash) && . "$HOME/.config/my-linux-config/shell/init.sh"
+curl -fsSL https://raw.githubusercontent.com/gukaifeng/my-linux-config/main/install.sh | bash
 ```
 
 如果系统只有 `wget`：
 
 ```bash
-(set -o pipefail; wget -qO- https://raw.githubusercontent.com/gukaifeng/my-linux-config/main/install.sh | bash) && . "$HOME/.config/my-linux-config/shell/init.sh"
+wget -qO- https://raw.githubusercontent.com/gukaifeng/my-linux-config/main/install.sh | bash
 ```
 
-这是一条命令，只需在每台 Linux 机器上成功执行一次。安装脚本会把持久加载项写入
-Bash/Zsh 的启动文件；命令末尾的 `.` 负责让配置和 `codex` 函数在执行安装命令的
-当前 shell 中也立即生效。
+安装命令只负责写入持久配置，不尝试修改当前父 shell。只需在每台 Linux 机器上成功
+执行一次，以后新开的 Bash/Zsh 会自动加载配置和 `codex` 函数。
 
-安装脚本作为子进程运行，技术上无法反向修改父 shell 的环境或函数，因此末尾的
-`. "$HOME/.config/my-linux-config/shell/init.sh"` 不能省略。如果省略，配置仍会在
-以后新开的 Bash/Zsh 中长期生效，只是当前这个已经打开的 shell 需要重新打开或手动
-加载。圆括号中的 `pipefail` 会确保下载失败时不继续加载旧配置。
+安装脚本不会在当前父 shell 中加载任何配置。需要当前 shell 立即生效时，按需手动执行
+对应功能的命令。
+
+UTF-8 locale：
+
+```bash
+export LANG=en_US.UTF-8
+export LC_ALL=en_US.UTF-8
+```
+
+Linux TTY 的 UTF-8 行规程：
+
+```bash
+stty iutf8
+```
+
+如果当前 shell 是 Bash，可应用 Readline 设置：
+
+```bash
+bind 'set input-meta on'
+bind 'set output-meta on'
+bind 'set convert-meta off'
+bind 'set enable-bracketed-paste on'
+```
+
+在当前 Bash/Zsh 中定义 Codex 函数：
+
+```bash
+codex() {
+    local mixed_proxy_addr="127.0.0.1:7890"
+    echo "[codex] mixed proxy enabled: ${mixed_proxy_addr}"
+    HTTP_PROXY="http://${mixed_proxy_addr}" \
+    HTTPS_PROXY="http://${mixed_proxy_addr}" \
+    ALL_PROXY="socks5://${mixed_proxy_addr}" \
+    command codex "$@" --yolo
+}
+```
+
+如果不想逐项执行，可以一次性应用以上全部当前 shell 设置：
+
+```bash
+. "$HOME/.config/my-linux-config/shell/init.sh"
+```
+
+这条总入口只应用 shell 设置，不会重载已经打开的 Vim。上述命令也都可以不执行，
+直接新开一个 Bash/Zsh 即可由持久配置自动加载。
 
 ## 克隆后配置
 
@@ -34,10 +75,11 @@ Bash/Zsh 的启动文件；命令末尾的 `.` 负责让配置和 `codex` 函数
 ```bash
 git clone git@github.com:gukaifeng/my-linux-config.git
 cd my-linux-config
-./install.sh && . "$HOME/.config/my-linux-config/shell/init.sh"
+./install.sh
 ```
 
-本地执行时，脚本直接使用当前仓库中的配置文件，不会再次下载。
+本地执行时，脚本直接使用当前仓库中的配置文件，不会再次下载。当前 shell 如需立即
+生效，可以按上面的功能分类逐项执行，也可以使用最后给出的 `init.sh` 总入口。
 
 ## 安装行为
 
@@ -56,8 +98,8 @@ cd my-linux-config
    写入 `.profile` 的加载项带有 Bash 判断，不影响其他 POSIX shell。
 6. 只在确实要修改现有文件时创建备份，然后以临时文件加原子移动的方式更新目标。
 7. 如果已经安装 tmux，执行 `tmux source-file ~/.tmux.conf` 立即重载。
-8. 尽可能立即应用当前安装进程和 Linux TTY 的设置，并打印无法跨进程自动完成的
-   当前 shell/Vim 生效命令。
+8. 先逐项打印当前 Bash/Zsh 和已打开 Vim 的手动生效命令，最后再打印一次性应用
+   全部 shell 设置的总入口，由用户决定是否执行。
 
 ## 长期生效
 
@@ -66,7 +108,7 @@ cd my-linux-config
 | Bash 交互式非登录 shell | `~/.bashrc` 加载统一的 `shell/init.sh` |
 | Bash 登录 shell | 当前有效的 `~/.bash_profile`、`~/.bash_login` 或 `~/.profile` 加载 `shell/init.sh` |
 | Zsh 交互式 shell，包括登录 Zsh | `~/.zshrc` 加载统一的 `shell/init.sh` |
-| 当前正在执行安装命令的 Bash/Zsh | README 一键命令末尾直接加载 `shell/init.sh` |
+| 当前正在执行安装命令的 Bash/Zsh | 安装器先分别打印 locale、TTY、Bash Readline 和 Codex 函数的具体命令，最后打印一次性加载 `shell/init.sh` 的命令 |
 | tmux | 安装时立即执行 `source-file`；没有 tmux server 时由下次新会话读取 |
 | Vim | 新进程自动读取 `~/.vimrc`；已打开的 Vim 执行 `:source ~/.vimrc` |
 
@@ -106,7 +148,7 @@ cd my-linux-config
 - `configs/shell/modules.list` 是 shell 模块清单；安装器会先下载并校验清单中的全部
   文件，全部成功后才切换已安装的清单。
 - `configs/shell/init.sh` 是 rc 中唯一稳定的加载入口，根据清单依次加载模块。
-- `install.sh` 保持为唯一入口，负责下载、合并、备份、持久化和立即生效。
+- `install.sh` 保持为唯一入口，负责下载、合并、备份和持久化，并打印手动生效命令。
 
 ## 当前配置
 

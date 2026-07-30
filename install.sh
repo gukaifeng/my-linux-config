@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-set -Eeuo pipefail
+set -eu
 
 readonly REPOSITORY="${MY_LINUX_CONFIG_REPOSITORY:-gukaifeng/my-linux-config}"
 readonly REF="${MY_LINUX_CONFIG_REF:-main}"
@@ -552,36 +552,6 @@ ensure_bash_login_loader() {
     ensure_shell_loader "${target}" "${bash_only}" 'Bash 登录 shell'
 }
 
-apply_installed_shell_settings() {
-    local settings_file="${HOME}/.config/my-linux-config/shell/init.sh"
-    local charmap=""
-
-    if [[ ! -r "${settings_file}" ]]; then
-        warn "无法读取 ${settings_file}，当前 shell 和 TTY 设置未自动应用。"
-        return
-    fi
-
-    # This updates the installer process and, through /dev/tty, any TTY setting
-    # that can safely take effect immediately. A child process cannot export
-    # variables back into its parent shell, so a parent-shell command is shown
-    # separately at the end.
-    # shellcheck source=/dev/null
-    . "${settings_file}"
-    log '已应用当前安装进程可直接设置的 shell、UTF-8 和 Linux TTY 配置'
-
-    if command -v locale >/dev/null 2>&1; then
-        charmap="$(locale charmap 2>/dev/null)" || charmap=""
-        case "${charmap}" in
-            UTF-8|UTF8|utf-8|utf8)
-                log "当前安装进程字符集：${charmap}"
-                ;;
-            *)
-                warn 'en_US.UTF-8 未能生效；请执行 locale -a 确认远端 Linux 已安装该 locale。'
-                ;;
-        esac
-    fi
-}
-
 reload_tmux() {
     local tmux_error=""
 
@@ -607,10 +577,33 @@ reload_tmux() {
 
 show_activation_instructions() {
     printf '\n'
-    log '当前 Bash/Zsh 立即生效命令（README 的完整一键命令会自动执行）：'
-    printf '  . "$HOME/.config/my-linux-config/shell/init.sh"\n'
+    log '如需让当前 shell 的 UTF-8 locale 立即生效，请手动执行：'
+    printf '%s\n' \
+        '  export LANG=en_US.UTF-8' \
+        '  export LC_ALL=en_US.UTF-8'
+    log '如需让当前 Linux TTY 使用 UTF-8 行规程，请手动执行：'
+    printf '%s\n' \
+        '  stty iutf8'
+    log '当前 shell 如果是 Bash，可手动应用以下 Readline 设置：'
+    printf '%s\n' \
+        "  bind 'set input-meta on'" \
+        "  bind 'set output-meta on'" \
+        "  bind 'set convert-meta off'" \
+        "  bind 'set enable-bracketed-paste on'"
+    log '如需在当前 Bash/Zsh 中立即定义 Codex 函数，请手动执行：'
+    printf '%s\n' \
+        '  codex() {' \
+        '      local mixed_proxy_addr="127.0.0.1:7890"' \
+        '      echo "[codex] mixed proxy enabled: ${mixed_proxy_addr}"' \
+        '      HTTP_PROXY="http://${mixed_proxy_addr}" \' \
+        '      HTTPS_PROXY="http://${mixed_proxy_addr}" \' \
+        '      ALL_PROXY="socks5://${mixed_proxy_addr}" \' \
+        '      command codex "$@" --yolo' \
+        '  }'
     log '如果当前已有打开的 Vim，请在每个 Vim 中执行：'
     printf '  :source ~/.vimrc\n'
+    log '如需一次性应用以上全部当前 shell 设置，也可以执行：'
+    printf '  . "$HOME/.config/my-linux-config/shell/init.sh"\n'
 }
 
 main() {
@@ -632,7 +625,6 @@ main() {
     ensure_shell_loader "${HOME}/.bashrc" 0 'Bash'
     ensure_bash_login_loader
     ensure_shell_loader "${HOME}/.zshrc" 0 'Zsh'
-    apply_installed_shell_settings
     reload_tmux
 
     if [[ -n "${BACKUP_DIR}" ]]; then

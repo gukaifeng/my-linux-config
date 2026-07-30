@@ -3,8 +3,8 @@
 export LANG=en_US.UTF-8
 export LC_ALL=en_US.UTF-8
 
-# Apply the Linux TTY setting even when install.sh is reading from a pipe.
-# /dev/tty still refers to the controlling terminal when one is available.
+# Apply the Linux TTY setting whenever this module is loaded. /dev/tty still
+# refers to the controlling terminal when standard input is not a TTY.
 if command -v stty >/dev/null 2>&1; then
     if [ -t 0 ]; then
         stty iutf8 2>/dev/null || true
