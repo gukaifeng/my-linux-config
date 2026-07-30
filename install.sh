@@ -42,6 +42,8 @@ fetch_file() {
     local local_source=""
     local url="${RAW_BASE_URL}/${repository_path}"
 
+    mkdir -p "$(dirname "${destination}")"
+
     if [[ -n "${SCRIPT_DIR}" ]]; then
         local_source="${SCRIPT_DIR}/${repository_path}"
     fi
@@ -72,6 +74,14 @@ ensure_backup_dir() {
     fi
 }
 
+backup_file() {
+    local target="$1"
+
+    ensure_backup_dir
+    cp -a "${target}" "${BACKUP_DIR}/"
+    log "已备份 ${target} 到 ${BACKUP_DIR}/"
+}
+
 install_config() {
     local repository_path="$1"
     local target="$2"
@@ -90,11 +100,10 @@ install_config() {
     fi
 
     if [[ -e "${target}" || -L "${target}" ]]; then
-        ensure_backup_dir
-        cp -a "${target}" "${BACKUP_DIR}/"
-        log "已备份 ${target} 到 ${BACKUP_DIR}/"
+        backup_file "${target}"
     fi
 
+    mkdir -p "$(dirname "${target}")"
     target_tmp="$(mktemp "${target}.my-linux-config.XXXXXX")"
     cp "${staged}" "${target_tmp}" || {
         rm -f "${target_tmp}"
@@ -106,6 +115,68 @@ install_config() {
     }
     mv -f "${target_tmp}" "${target}"
     log "已安装 ${target}"
+}
+
+ensure_shell_loader() {
+    local target="$1"
+    local begin_marker='# >>> my-linux-config >>>'
+    local end_marker='# <<< my-linux-config <<<'
+    local condition_line='if [ -r "$HOME/.config/my-linux-config/shell/utf8.sh" ]; then'
+    local source_line='    . "$HOME/.config/my-linux-config/shell/utf8.sh"'
+    local target_tmp=""
+
+    if [[ -L "${target}" ]]; then
+        warn "${target} 是符号链接，为避免破坏链接，未自动修改。请手动加载 UTF-8 配置。"
+        return
+    fi
+
+    if [[ -d "${target}" ]]; then
+        warn "${target} 是目录，无法自动添加 UTF-8 配置。"
+        return
+    fi
+
+    if [[ -f "${target}" ]] &&
+        grep -Fqx "${begin_marker}" "${target}" &&
+        grep -Fqx "${condition_line}" "${target}" &&
+        grep -Fqx "${source_line}" "${target}" &&
+        grep -Fqx "${end_marker}" "${target}"
+    then
+        log "无需更新 ${target} 中的 UTF-8 配置加载项"
+        return
+    fi
+
+    if [[ -f "${target}" ]] &&
+        { grep -Fqx "${begin_marker}" "${target}" ||
+          grep -Fqx "${end_marker}" "${target}"; }
+    then
+        die "${target} 中存在不完整的 my-linux-config 标记，请先手动检查。"
+    fi
+
+    target_tmp="$(mktemp "${target}.my-linux-config.XXXXXX")"
+    if [[ -f "${target}" ]]; then
+        backup_file "${target}"
+        cp -p "${target}" "${target_tmp}"
+    else
+        chmod 0644 "${target_tmp}"
+    fi
+
+    if [[ -s "${target_tmp}" ]]; then
+        if [[ -n "$(tail -c 1 "${target_tmp}")" ]]; then
+            printf '\n' >> "${target_tmp}"
+        fi
+        printf '\n' >> "${target_tmp}"
+    fi
+
+    printf '%s\n%s\n%s\n%s\n' \
+        "${begin_marker}" \
+        "${condition_line}" \
+        "${source_line}" \
+        'fi' \
+        >> "${target_tmp}"
+    printf '%s\n' "${end_marker}" >> "${target_tmp}"
+
+    mv -f "${target_tmp}" "${target}"
+    log "已在 ${target} 中启用 UTF-8 配置"
 }
 
 reload_tmux() {
@@ -138,11 +209,16 @@ main() {
 
     install_config '.tmux.conf' "${HOME}/.tmux.conf"
     install_config '.vimrc' "${HOME}/.vimrc"
+    install_config 'shell/utf8.sh' \
+        "${HOME}/.config/my-linux-config/shell/utf8.sh"
+    ensure_shell_loader "${HOME}/.bashrc"
+    ensure_shell_loader "${HOME}/.zshrc"
     reload_tmux
 
     if [[ -n "${BACKUP_DIR}" ]]; then
         log "旧配置备份目录：${BACKUP_DIR}"
     fi
+    log 'Bash/Zsh UTF-8 设置将在重新登录远端 shell 后生效。'
     log '全部配置完成。'
 }
 
