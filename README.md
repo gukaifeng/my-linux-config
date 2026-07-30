@@ -15,9 +15,11 @@ curl -fsSL https://raw.githubusercontent.com/gukaifeng/my-linux-config/main/inst
 wget -qO- https://raw.githubusercontent.com/gukaifeng/my-linux-config/main/install.sh | bash
 ```
 
-每台 Linux 机器执行一次即可。脚本会从 `$SHELL`（必要时从系统账户）检测用户使用
-的是 Bash 还是 Zsh，只写入对应 shell 的持久加载配置；之后新开的 shell 会自动
-生效。已经克隆仓库时可直接运行 `./install.sh`。
+每台 Linux 机器执行一次即可。安装开始时可选择 Bash、Zsh 或自动检测，自动检测
+选项会直接显示检测结果，默认选择 Bash。脚本只写入所选 shell 的持久加载配置，
+之后新开的 shell 会自动生效。没有交互式终端时同样默认 Bash，也可用
+`MY_LINUX_CONFIG_SHELL=bash|zsh|auto` 指定。已经克隆仓库时可直接运行
+`./install.sh`。
 
 ## 当前终端生效
 
@@ -44,7 +46,7 @@ server 时，下次启动自动读取。
 ## 安全与幂等
 
 - tmux、Vim 只合并缺少的配置，不覆盖受管理区块之外的已有内容。
-- 只在检测到的 Bash 或 Zsh 启动文件中添加 `init.sh` 加载区块；已有其他内容保持
+- 只在所选 Bash 或 Zsh 启动文件中添加 `init.sh` 加载区块；已有其他内容保持
   不变。
 - 重复执行不会重复追加配置；内容没有变化时不写文件、不创建备份。
 - 修改现有文件前会备份到 `~/.my-linux-config-backups/`。

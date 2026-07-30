@@ -15,6 +15,8 @@ fi
 TMP_DIR=""
 BACKUP_DIR=""
 BACKUP_RUN_ID=""
+SELECTED_USER_SHELL=""
+SELECTED_USER_SHELL_NAME=""
 OUT_RESET=""
 OUT_BOLD=""
 OUT_DIM=""
@@ -112,15 +114,6 @@ detect_user_shell() {
     local detected_shell=""
     local user_name=""
 
-    if [[ -n "${MY_LINUX_CONFIG_SHELL:-}" ]]; then
-        candidate="${MY_LINUX_CONFIG_SHELL}"
-        if detected_shell="$(shell_name_from_path "${candidate}")"; then
-            printf '%s' "${detected_shell}"
-            return
-        fi
-        die "MY_LINUX_CONFIG_SHELL 只支持 bash 或 zsh，当前值：${candidate}"
-    fi
-
     candidate="${SHELL:-}"
     if [[ -n "${candidate}" ]] &&
         detected_shell="$(shell_name_from_path "${candidate}")"
@@ -157,7 +150,112 @@ detect_user_shell() {
         fi
     fi
 
-    die '无法检测用户使用的是 Bash 还是 Zsh；请设置 MY_LINUX_CONFIG_SHELL=bash 或 MY_LINUX_CONFIG_SHELL=zsh 后重试。'
+    return 1
+}
+
+choose_user_shell() {
+    local detected_shell=""
+    local detected_shell_name="无法检测"
+    local requested_shell="${MY_LINUX_CONFIG_SHELL:-}"
+    local selection=""
+    local selection_mode=""
+
+    if detected_shell="$(detect_user_shell)"; then
+        case "${detected_shell}" in
+            bash)
+                detected_shell_name='Bash'
+                ;;
+            zsh)
+                detected_shell_name='Zsh'
+                ;;
+        esac
+    fi
+
+    section '选择 Shell'
+
+    if [[ -n "${requested_shell}" ]]; then
+        if [[ "${requested_shell}" == "auto" ]]; then
+            [[ -n "${detected_shell}" ]] ||
+                die '无法自动检测 Bash 或 Zsh，请将 MY_LINUX_CONFIG_SHELL 设置为 bash 或 zsh。'
+            SELECTED_USER_SHELL="${detected_shell}"
+            SELECTED_USER_SHELL_NAME="${detected_shell_name}"
+            log "MY_LINUX_CONFIG_SHELL=auto，自动检测结果为 ${SELECTED_USER_SHELL_NAME}"
+            return
+        fi
+
+        if SELECTED_USER_SHELL="$(
+            shell_name_from_path "${requested_shell}"
+        )"; then
+            case "${SELECTED_USER_SHELL}" in
+                bash)
+                    SELECTED_USER_SHELL_NAME='Bash'
+                    ;;
+                zsh)
+                    SELECTED_USER_SHELL_NAME='Zsh'
+                    ;;
+            esac
+            log "已通过 MY_LINUX_CONFIG_SHELL 选择 ${SELECTED_USER_SHELL_NAME}"
+            return
+        fi
+
+        die "MY_LINUX_CONFIG_SHELL 只支持 bash、zsh 或 auto，当前值：${requested_shell}"
+    fi
+
+    if [[ -t 1 && -r /dev/tty ]] && exec 3</dev/tty; then
+        printf '  1) Bash %b（默认）%b\n' \
+            "${OUT_DIM}" "${OUT_RESET}"
+        printf '  2) Zsh\n'
+        printf '  3) 自动检测 %b（检测结果：%s）%b\n' \
+            "${OUT_DIM}" "${detected_shell_name}" "${OUT_RESET}"
+
+        while true; do
+            printf '  请选择 [1]: '
+            if ! IFS= read -r selection <&3; then
+                printf '\n'
+                selection=""
+            fi
+
+            case "${selection}" in
+                ''|1|bash|Bash|BASH)
+                    SELECTED_USER_SHELL='bash'
+                    SELECTED_USER_SHELL_NAME='Bash'
+                    selection_mode='manual'
+                    break
+                    ;;
+                2|zsh|Zsh|ZSH)
+                    SELECTED_USER_SHELL='zsh'
+                    SELECTED_USER_SHELL_NAME='Zsh'
+                    selection_mode='manual'
+                    break
+                    ;;
+                3|auto|Auto|AUTO)
+                    if [[ -z "${detected_shell}" ]]; then
+                        warn '当前无法自动检测，请选择 Bash 或 Zsh。'
+                        continue
+                    fi
+                    SELECTED_USER_SHELL="${detected_shell}"
+                    SELECTED_USER_SHELL_NAME="${detected_shell_name}"
+                    selection_mode='auto'
+                    break
+                    ;;
+                *)
+                    warn '无效选项，请输入 1、2、3，或直接按 Enter。'
+                    ;;
+            esac
+        done
+        exec 3<&-
+
+        if [[ "${selection_mode}" == "auto" ]]; then
+            log "已按自动检测结果选择 ${SELECTED_USER_SHELL_NAME}"
+        else
+            log "已选择 ${SELECTED_USER_SHELL_NAME}"
+        fi
+        return
+    fi
+
+    SELECTED_USER_SHELL='bash'
+    SELECTED_USER_SHELL_NAME='Bash'
+    log '当前没有交互式终端，使用默认选项 Bash'
 }
 
 cleanup() {
@@ -777,15 +875,9 @@ main() {
     print_banner
 
     [[ -n "${HOME:-}" ]] || die 'HOME 环境变量未设置。'
-    user_shell="$(detect_user_shell)"
-    case "${user_shell}" in
-        bash)
-            user_shell_name='Bash'
-            ;;
-        zsh)
-            user_shell_name='Zsh'
-            ;;
-    esac
+    choose_user_shell
+    user_shell="${SELECTED_USER_SHELL}"
+    user_shell_name="${SELECTED_USER_SHELL_NAME}"
 
     TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/my-linux-config.XXXXXX")"
 
@@ -804,7 +896,6 @@ main() {
         'Vim'
 
     section "Shell (${user_shell_name})"
-    log "检测到用户使用 ${user_shell_name}"
     install_shell_configs
     case "${user_shell}" in
         bash)
