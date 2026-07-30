@@ -20,13 +20,14 @@ shell 会自动生效。已经克隆仓库时可直接运行 `./install.sh`。
 
 ## 当前终端生效
 
-安装脚本不会在当前父 shell 中加载 shell 配置。安装结束会逐项打印 UTF-8、TTY、
-Bash Readline、Codex 函数和 Vim 的手动生效方法。
-
-一次性应用全部 shell 设置：
+安装脚本不会自动修改当前父 shell。安装完成后，根据当前 shell 执行：
 
 ```bash
-. "$HOME/.config/my-linux-config/shell/init.sh"
+# Bash
+source ~/.bashrc
+
+# Zsh
+source ~/.zshrc
 ```
 
 已打开的 Vim 需要单独执行：
