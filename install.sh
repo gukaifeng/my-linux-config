@@ -311,14 +311,51 @@ ensure_backup_dir() {
     fi
 }
 
+find_latest_backup() {
+    local relative_path="$1"
+    local backup_root="${HOME}/.my-linux-config-backups"
+    local run_dir=""
+    local run_id=""
+    local candidate=""
+    local latest_run_dir=""
+    local latest_run_id=""
+    local latest_backup=""
+
+    [[ -d "${backup_root}" ]] || return 1
+
+    for run_dir in "${backup_root}"/*; do
+        [[ -d "${run_dir}" ]] || continue
+
+        run_id="${run_dir##*/}"
+        candidate="${run_dir}/${relative_path}.${run_id}.bak"
+        [[ -f "${candidate}" ]] || continue
+
+        if [[ -z "${latest_run_dir}" ||
+              "${run_dir}" -nt "${latest_run_dir}" ]]; then
+            latest_run_dir="${run_dir}"
+            latest_run_id="${run_id}"
+            latest_backup="${candidate}"
+        elif [[ ! "${latest_run_dir}" -nt "${run_dir}" &&
+                "${run_id}" > "${latest_run_id}" ]]; then
+            # Fall back to the timestamped run ID when the filesystem records
+            # both directories with the same modification time.
+            latest_run_dir="${run_dir}"
+            latest_run_id="${run_id}"
+            latest_backup="${candidate}"
+        fi
+    done
+
+    [[ -n "${latest_backup}" ]] || return 1
+    printf '%s' "${latest_backup}"
+}
+
 backup_file() {
     local target="$1"
     local relative_path=""
     local backup_path=""
+    local latest_backup=""
     local target_display=""
     local backup_display=""
-
-    ensure_backup_dir
 
     case "${target}" in
         "${HOME}/"*)
@@ -329,10 +366,18 @@ backup_file() {
             ;;
     esac
 
+    target_display="$(format_path "${target}")"
+    if latest_backup="$(find_latest_backup "${relative_path}")" &&
+        cmp -s "${target}" "${latest_backup}"
+    then
+        log "${target_display} 与最新备份相同，已跳过重复备份"
+        return
+    fi
+
+    ensure_backup_dir
     backup_path="${BACKUP_DIR}/${relative_path}.${BACKUP_RUN_ID}.bak"
     mkdir -p "$(dirname "${backup_path}")"
     cp -a "${target}" "${backup_path}"
-    target_display="$(format_path "${target}")"
     backup_display="$(format_path "${backup_path}")"
     log "已备份 ${target_display} -> ${backup_display}"
 }
